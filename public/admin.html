@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Panel - ChatApp</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="admin-container">
+    <div class="admin-header">
+      <div>
+        <h1>🛡️ Admin Panel</h1>
+        <p style="color: var(--text-light);">Manage users and monitor the platform</p>
+      </div>
+      <div style="display: flex; gap: 10px;">
+        <a href="chat.html" class="btn btn-secondary">Go to Chat</a>
+        <button class="btn btn-danger" onclick="logout()">Logout</button>
+      </div>
+    </div>
+    
+    <div class="stats-grid" id="statsGrid"></div>
+    
+    <div class="users-table">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Nickname</th>
+            <th>Email</th>
+            <th>Status</th>
+            <th>Joined</th>
+            <th>Last Seen</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="usersBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Reset Password Modal -->
+  <div class="modal-overlay" id="resetModal">
+    <div class="modal">
+      <h3>Reset Password</h3>
+      <p style="color: var(--text-light); margin-bottom: 15px; font-size: 14px;">
+        Reset password for: <strong id="resetNickname"></strong>
+      </p>
+      <div class="form-group">
+        <label>New Password</label>
+        <input type="password" id="newPassword" minlength="6">
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="confirmReset()">Reset</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+  <script>
+    let currentUser = null;
+    let resetUserId = null;
+
+    async function init() {
+      const res = await fetch('/api/me');
+      if (!res.ok) {
+        window.location.href = 'login.html';
+        return;
+      }
+      currentUser = await res.json();
+      if (!currentUser.is_admin) {
+        alert('Admin access required');
+        window.location.href = 'chat.html';
+        return;
+      }
+      loadUsers();
+    }
+
+    async function loadUsers() {
+      const res = await fetch('/api/admin/users');
+      const users = await res.json();
+      
+      // Stats
+      const total = users.length;
+      const banned = users.filter(u => u.is_banned).length;
+      const admins = users.filter(u => u.is_admin).length;
+      const active = users.filter(u => {
+        const last = new Date(u.last_seen);
+        return (Date.now() - last.getTime()) < 24 * 60 * 60 * 1000;
+      }).length;
+      
+      document.getElementById('statsGrid').innerHTML = `
+        <div class="stat-card">
+          <div class="label">Total Users</div>
+          <div class="value">${total}</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Active (24h)</div>
+          <div class="value" style="color: var(--success);">${active}</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Banned</div>
+          <div class="value" style="color: var(--danger);">${banned}</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Admins</div>
+          <div class="value" style="color: var(--warning);">${admins}</div>
+        </div>
+      `;
+      
+      // Table
+      document.getElementById('usersBody').innerHTML = users.map(u => {
+        const status = u.is_banned 
+          ? '<span class="badge badge-banned">Banned</span>'
+          : '<span class="badge badge-active">Active</span>';
+        const adminBadge = u.is_admin ? ' <span class="badge badge-admin">Admin</span>' : '';
+        
+        return `
+          <tr>
+            <td>${u.id}</td>
+            <td><strong>${escapeHtml(u.nickname)}</strong>${adminBadge}</td>
+            <td>${escapeHtml(u.email)}</td>
+            <td>${status}</td>
+            <td>${new Date(u.created_at).toLocaleDateString()}</td>
+            <td>${new Date(u.last_seen).toLocaleString()}</td>
+            <td>
+              <div class="actions">
+                ${u.is_banned 
+                  ? `<button class="btn btn-small btn-success" onclick="unbanUser(${u.id})">Unban</button>`
+                  : `<button class="btn btn-small btn-danger" onclick="banUser(${u.id})">Ban</button>`
+                }
+                <button class="btn btn-small btn-secondary" onclick="openReset(${u.id}, '${escapeHtml(u.nickname)}')">Reset PW</button>
+                ${!u.is_admin ? `<button class="btn btn-small btn-danger" onclick="deleteUser(${u.id}, '${escapeHtml(u.nickname)}')">Delete</button>` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function banUser(userId) {
+      if (!confirm('Ban this user? They will be immediately disconnected.')) return;
+      await fetch(`/api/admin/ban/${userId}`, { method: 'POST' });
+      loadUsers();
+    }
+
+    async function unbanUser(userId) {
+      await fetch(`/api/admin/unban/${userId}`, { method: 'POST' });
+      loadUsers();
+    }
+
+    async function deleteUser(userId, nickname) {
+      if (!confirm(`Permanently delete user "${nickname}"? This cannot be undone.`)) return;
+      await fetch(`/api/admin/delete/${userId}`, { method: 'POST' });
+      loadUsers();
+    }
+
+    function openReset(userId, nickname) {
+      resetUserId = userId;
+      document.getElementById('resetNickname').textContent = nickname;
+      document.getElementById('newPassword').value = '';
+      document.getElementById('resetModal').classList.add('show');
+    }
+
+    function closeModal() {
+      document.getElementById('resetModal').classList.remove('show');
+    }
+
+    async function confirmReset() {
+      const newPassword = document.getElementById('newPassword').value;
+      if (newPassword.length < 6) {
+        alert('Password must be at least 6 characters');
+        return;
+      }
+      const res = await fetch(`/api/admin/reset-password/${resetUserId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword })
+      });
+      if (res.ok) {
+        alert('Password reset successfully');
+        closeModal();
+      } else {
+        const data = await res.json();
+        alert(data.error);
+      }
+    }
+
+    async function logout() {
+      await fetch('/api/logout', { method: 'POST' });
+      window.location.href = 'login.html';
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement('div');
+      div.textContent = str;
+      return div.innerHTML;
+    }
+
+    init();
+  </script>
+</body>
+</html>

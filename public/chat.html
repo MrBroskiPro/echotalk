@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Chat - ChatApp</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="chat-app">
+    <!-- Sidebar -->
+    <div class="sidebar">
+      <div class="sidebar-header">
+        <h2>💬 ChatApp</h2>
+        <button class="btn btn-small btn-secondary" onclick="logout()">Logout</button>
+      </div>
+      
+      <div class="user-info">
+        <div class="avatar" id="myAvatar">?</div>
+        <div>
+          <div style="font-weight: 500;" id="myNickname">Loading...</div>
+          <div style="font-size: 12px; color: #9ca3af;" id="myEmail"></div>
+        </div>
+      </div>
+      
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="🔍 Search users...">
+        <div id="searchResults" class="search-results" style="display: none;"></div>
+      </div>
+      
+      <div class="tabs">
+        <button class="tab active" data-tab="friends">Friends</button>
+        <button class="tab" data-tab="requests">Requests <span id="requestCount"></span></button>
+      </div>
+      
+      <div class="friend-list" id="friendsList"></div>
+      <div class="friend-list" id="requestsList" style="display: none;"></div>
+    </div>
+    
+    <!-- Chat Area -->
+    <div class="chat-area">
+      <div class="empty-chat" id="emptyChat">
+        <div class="icon">💬</div>
+        <h3>Select a friend to start chatting</h3>
+        <p>Or search for users to add them</p>
+      </div>
+      
+      <div id="chatView" style="display: none; flex-direction: column; height: 100%;">
+        <div class="chat-header">
+          <div class="avatar" id="chatAvatar">?</div>
+          <div>
+            <div class="name" id="chatName">-</div>
+            <div class="status" id="chatStatus">Offline</div>
+          </div>
+        </div>
+        
+        <div class="messages" id="messages"></div>
+        <div class="typing-indicator" id="typingIndicator"></div>
+        
+        <div class="chat-input-area">
+          <input type="text" id="messageInput" placeholder="Type a message..." autocomplete="off">
+          <button class="btn btn-primary" onclick="sendMessage()" style="width: auto;">Send</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="app.js"></script>
+  <script>
+    let currentUser = null;
+    let currentFriend = null;
+    let friends = [];
+    let onlineUsers = new Set();
+    let socket = null;
+    let typingTimeout = null;
+
+    async function init() {
+      try {
+        const res = await fetch('/api/me');
+        if (!res.ok) {
+          window.location.href = 'login.html';
+          return;
+        }
+        currentUser = await res.json();
+        
+        document.getElementById('myNickname').textContent = currentUser.nickname;
+        document.getElementById('myEmail').textContent = currentUser.email;
+        document.getElementById('myAvatar').textContent = currentUser.nickname[0].toUpperCase();
+        
+        // Connect socket
+        socket = io();
+        
+        socket.on('message:receive', (msg) => {
+          if (currentFriend && (msg.sender_id === currentFriend.id || msg.receiver_id === currentFriend.id)) {
+            appendMessage(msg);
+          }
+          loadFriends(); // refresh unread
+        });
+        
+        socket.on('user:online', ({ userId, nickname }) => {
+          onlineUsers.add(userId);
+          updateFriendStatus(userId, true);
+        });
+        
+        socket.on('user:offline', ({ userId }) => {
+          onlineUsers.delete(userId);
+          updateFriendStatus(userId, false);
+        });
+        
+        socket.on('typing', ({ userId, nickname }) => {
+          if (currentFriend && userId === currentFriend.id) {
+            document.getElementById('typingIndicator').textContent = `${nickname} is typing...`;
+            clearTimeout(typingTimeout);
+            typingTimeout = setTimeout(() => {
+              document.getElementById('typingIndicator').textContent = '';
+            }, 2000);
+          }
+        });
+        
+        socket.on('banned', () => {
+          alert('Your account has been banned.');
+          window.location.href = 'login.html';
+        });
+        
+        loadFriends();
+        loadRequests();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    async function loadFriends() {
+      const res = await fetch('/api/friends');
+      friends = await res.json();
+      renderFriends();
+    }
+
+    async function loadRequests() {
+      const res = await fetch('/api/friends/requests');
+      const requests = await res.json();
+      const countEl = document.getElementById('requestCount');
+      countEl.textContent = requests.length > 0 ? `(${requests.length})` : '';
+      
+      const list = document.getElementById('requestsList');
+      if (requests.length === 0) {
+        list.innerHTML = '<div style="padding: 20px; text-align: center; color: #9ca3af;">No pending requests</div>';
+        return;
+      }
+      
+      list.innerHTML = requests.map(r => `
+        <div class="request-item">
+          <div class="name">${escapeHtml(r.nickname)}</div>
+          <button class="btn btn-small btn-success" onclick="acceptRequest(${r.id})">Accept</button>
+          <button class="btn btn-small btn-secondary" onclick="rejectRequest(${r.id})">Reject</button>
+        </div>
+      `).join('');
+    }
+
+    function renderFriends() {
+      const list = document.getElementById('friendsList');
+      if (friends.length === 0) {
+        list.innerHTML = '<div style="padding: 20px; text-align: center; color: #9ca3af;">No friends yet. Search for users above!</div>';
+        return;
+      }
+      
+      list.innerHTML = friends.map(f => `
+        <div class="friend-item ${currentFriend && currentFriend.id === f.id ? 'active' : ''}" 
+             onclick="openChat(${f.id}, '${escapeHtml(f.nickname)}')">
+          <div class="avatar">${f.nickname[0].toUpperCase()}</div>
+          <div class="info">
+            <div class="name">${escapeHtml(f.nickname)}</div>
+            <div class="status">${onlineUsers.has(f.id) ? '🟢 Online' : '⚫ Offline'}</div>
+          </div>
+          ${onlineUsers.has(f.id) ? '<div class="online-dot"></div>' : ''}
+        </div>
+      `).join('');
+    }
+
+    function updateFriendStatus(userId, online) {
+      renderFriends();
+      if (currentFriend && currentFriend.id === userId) {
+        document.getElementById('chatStatus').textContent = online ? '🟢 Online' : '⚫ Offline';
+      }
+    }
+
+    async function openChat(friendId, nickname) {
+      const friend = friends.find(f => f.id === friendId);
+      if (!friend) return;
+      
+      currentFriend = friend;
+      document.getElementById('emptyChat').style.display = 'none';
+      document.getElementById('chatView').style.display = 'flex';
+      document.getElementById('chatName').textContent = nickname;
+      document.getElementById('chatAvatar').textContent = nickname[0].toUpperCase();
+      document.getElementById('chatStatus').textContent = 
+        onlineUsers.has(friendId) ? '🟢 Online' : '⚫ Offline';
+      
+      renderFriends();
+      
+      // Load messages
+      const res = await fetch(`/api/messages/${friendId}?limit=100`);
+      const messages = await res.json();
+      
+      const container = document.getElementById('messages');
+      container.innerHTML = '';
+      messages.forEach(appendMessage);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function appendMessage(msg) {
+      const container = document.getElementById('messages');
+      const isSent = msg.sender_id === currentUser.id;
+      const div = document.createElement('div');
+      div.className = `message ${isSent ? 'sent' : 'received'}`;
+      
+      const time = new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      div.innerHTML = `
+        ${escapeHtml(msg.content)}
+        <span class="time">${time}</span>
+      `;
+      container.appendChild(div);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function sendMessage() {
+      const input = document.getElementById('messageInput');
+      const content = input.value.trim();
+      if (!content || !currentFriend) return;
+      
+      socket.emit('message:send', { receiverId: currentFriend.id, content });
+      input.value = '';
+    }
+
+    // Search
+    let searchTimeout;
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      clearTimeout(searchTimeout);
+      const q = e.target.value.trim();
+      
+      if (!q) {
+        document.getElementById('searchResults').style.display = 'none';
+        return;
+      }
+      
+      searchTimeout = setTimeout(async () => {
+        const res = await fetch(`/api/users/search?q=${encodeURIComponent(q)}`);
+        const users = await res.json();
+        const results = document.getElementById('searchResults');
+        
+        if (users.length === 0) {
+          results.innerHTML = '<div style="color: #9ca3af; padding: 8px;">No users found</div>';
+        } else {
+          results.innerHTML = users.map(u => `
+            <div class="search-result-item">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <div class="avatar" style="width: 32px; height: 32px; font-size: 13px;">
+                  ${u.nickname[0].toUpperCase()}
+                </div>
+                <div>${escapeHtml(u.nickname)}</div>
+              </div>
+              <button class="btn btn-small btn-primary" onclick="addFriend(${u.id})">Add</button>
+            </div>
+          `).join('');
+        }
+        results.style.display = 'block';
+      }, 300);
+    });
+
+    async function addFriend(userId) {
+      try {
+        const res = await fetch('/api/friends/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ friendId: userId })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        alert('Friend request sent!');
+        document.getElementById('searchInput').value = '';
+        document.getElementById('searchResults').style.display = 'none';
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function acceptRequest(requestId) {
+      await fetch('/api/friends/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId })
+      });
+      loadFriends();
+      loadRequests();
+    }
+
+    async function rejectRequest(requestId) {
+      await fetch('/api/friends/reject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId })
+      });
+      loadRequests();
+    }
+
+    // Tabs
+    document.querySelectorAll('.tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+        tab.classList.add('active');
+        const tabName = tab.dataset.tab;
+        document.getElementById('friendsList').style.display = tabName === 'friends' ? 'block' : 'none';
+        document.getElementById('requestsList').style.display = tabName === 'requests' ? 'block' : 'none';
+      });
+    });
+
+    // Enter to send
+    document.getElementById('messageInput').addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') sendMessage();
+    });
+
+    // Typing indicator
+    document.getElementById('messageInput').addEventListener('input', () => {
+      if (currentFriend) {
+        socket.emit('typing', { receiverId: currentFriend.id });
+      }
+    });
+
+    async function logout() {
+      await fetch('/api/logout', { method: 'POST' });
+      window.location.href = 'login.html';
+    }
+
+    function escapeHtml(str) {
+      const div = document.createElement('div');
+      div.textContent = str;
+      return div.innerHTML;
+    }
+
+    init();
+  </script>
+</body>
+</html>
